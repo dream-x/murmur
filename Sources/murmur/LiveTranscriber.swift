@@ -14,16 +14,22 @@ final class LiveTranscriber: @unchecked Sendable {
 
     @MainActor
     func start(onText: @escaping (Bool, String) -> Void, onStatus: @escaping (String) -> Void) {
-        stop()
         let settings = AppSettings.shared
         let cli = NSString(string: settings.whisperPath).expandingTildeInPath
         let model = NSString(string: settings.whisperModel).expandingTildeInPath
+        start(cli: cli, model: model, language: settings.language, onText: onText, onStatus: onStatus)
+    }
+
+    @MainActor
+    func start(cli: String, model: String, language: String, onText: @escaping (Bool, String) -> Void,
+               onStatus: @escaping (String) -> Void) {
+        stop()
         guard FileManager.default.isExecutableFile(atPath: cli),
               FileManager.default.isReadableFile(atPath: model) else {
             onStatus(tr("Проверьте whisper-cli и модель в настройках", "Check whisper-cli and model in Settings"))
             return
         }
-        let run = LiveRun(cli: cli, model: model, language: settings.language,
+        let run = LiveRun(cli: cli, model: model, language: language,
                           onText: onText, onStatus: onStatus)
         lock.lock()
         current = run
@@ -41,8 +47,8 @@ final class LiveTranscriber: @unchecked Sendable {
     }
 
     // AudioFileWriter has already applied the pause gate and normalized to 48 kHz float PCM.
-    func capture(_ buffer: AVAudioPCMBuffer, isSystem: Bool, arrivedAt: Date) {
-        guard let run = active, arrivedAt >= run.started, buffer.format.sampleRate == 48_000,
+    func capture(_ buffer: AVAudioPCMBuffer, isSystem: Bool, arrivalHostTime: TimeInterval) {
+        guard let run = active, arrivalHostTime >= run.started, buffer.format.sampleRate == 48_000,
               let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return }
         let count = Int(buffer.frameLength)
         let left = channels[0], right = channels[Int(buffer.format.channelCount) - 1]
@@ -57,8 +63,26 @@ final class LiveTranscriber: @unchecked Sendable {
     }
 }
 
+/// FIFO across tracks. A busy speaker cannot evict the other speaker’s pending turns.
+struct LivePhraseQueue {
+    private var items: [(Bool, [Float])] = []
+
+    mutating func enqueue(_ phrase: [Float], system: Bool) -> Bool {
+        let evict = items.filter { $0.0 == system }.count >= 3
+        if evict, let index = items.firstIndex(where: { $0.0 == system }) {
+            items.remove(at: index)
+        }
+        items.append((system, phrase))
+        return evict
+    }
+
+    mutating func dequeue() -> (Bool, [Float])? {
+        items.isEmpty ? nil : items.removeFirst()
+    }
+}
+
 private final class LiveRun: @unchecked Sendable {
-    let started = Date()
+    let started = hostNow()
     private let cli: String, model: String, language: String
     private let onText: (Bool, String) -> Void
     private let onStatus: (String) -> Void
@@ -66,7 +90,7 @@ private final class LiveRun: @unchecked Sendable {
     private let recognition = DispatchQueue(label: "murmur.live.whisper", qos: .userInitiated)
     private let slots = DispatchSemaphore(value: 128)
     private let mic = LivePhraseDetector(), remote = LivePhraseDetector()
-    private var pending: [(Bool, [Float])] = [] // ingest only
+    private var pending = LivePhraseQueue() // ingest only
     private var busy = false
     private let lock = NSLock()
     private var cancelled = false
@@ -102,18 +126,21 @@ private final class LiveRun: @unchecked Sendable {
             guard !self.stopped else { return }
             let detector = system ? self.remote : self.mic
             detector.consume(samples, rate: rate) { phrase in
-                // Keep only the newest waiting phrase per speaker under sustained overload.
-                self.pending.removeAll { $0.0 == system }
-                self.pending.append((system, phrase))
+                if self.pending.enqueue(phrase, system: system) {
+                    DispatchQueue.main.async {
+                        guard !self.stopped else { return }
+                        self.onStatus(tr("Распознавание отстаёт, пропущена реплика",
+                                         "Live transcription lagging, skipped a turn"))
+                    }
+                }
                 self.next()
             }
         }
     }
 
     private func next() {
-        guard !busy, !pending.isEmpty, !stopped else { return }
+        guard !busy, !stopped, let (system, phrase) = pending.dequeue() else { return }
         busy = true
-        let (system, phrase) = pending.removeFirst()
         recognition.async { [weak self] in
             guard let self, !self.stopped else { return }
             let text = try? self.recognize(phrase)

@@ -61,7 +61,8 @@ final class AudioFileWriter: @unchecked Sendable {
         if isMuted(capturedAt: capturedAt, duration: duration) { buffer.zero() }
         // A buffer may arrive late (delivered in a burst): it belongs to the moment it was captured.
         // A timestamp too far off is not believed (age 0: by arrival).
-        let lag = capturedAt.map { hostNow() - ($0 + duration) } ?? 0
+        let arrivalHostTime = hostNow()
+        let lag = capturedAt.map { arrivalHostTime - ($0 + duration) } ?? 0
         let age = (0...5).contains(lag) ? lag : 0
         queue.async { [self] in
             guard let file else { return }
@@ -70,11 +71,11 @@ final class AudioFileWriter: @unchecked Sendable {
                 if buffer.format == format {
                     try file.write(from: buffer)
                     framesWritten += AVAudioFramePosition(buffer.frameLength)
-                    LiveTranscriber.shared.capture(buffer, isSystem: label == "system", arrivedAt: arrivedAt)
+                    LiveTranscriber.shared.capture(buffer, isSystem: label == "system", arrivalHostTime: arrivalHostTime)
                 } else if let converted = convert(buffer) {
                     try file.write(from: converted)
                     framesWritten += AVAudioFramePosition(converted.frameLength)
-                    LiveTranscriber.shared.capture(converted, isSystem: label == "system", arrivedAt: arrivedAt)
+                    LiveTranscriber.shared.capture(converted, isSystem: label == "system", arrivalHostTime: arrivalHostTime)
                 }
             } catch {
                 log("write error: \(error)")

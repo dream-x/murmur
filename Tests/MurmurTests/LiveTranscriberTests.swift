@@ -61,11 +61,6 @@ final class LiveTranscriberTests: XCTestCase {
         try fm.removeItem(at: fixture)
         let transcriber = LiveTranscriber()
         defer { transcriber.stop() }
-        transcriber.start(onText: { _, _ in XCTFail("Stale callback after stop") }, onStatus: { _ in })
-        transcriber.feedPCM(samples, isSystem: true)
-        try await Task.sleep(nanoseconds: 80_000_000)
-        transcriber.stop()
-
         let done = expectation(description: "Both speaker tracks recognized")
         done.expectedFulfillmentCount = 2
         var tracks = Set<Bool>()
@@ -81,5 +76,99 @@ final class LiveTranscriberTests: XCTestCase {
         await fulfillment(of: [done], timeout: 20)
         XCTAssertEqual(tracks, [true, false])
         XCTAssertTrue(try fm.contentsOfDirectory(atPath: dir.path).isEmpty)
+    }
+    func testQueueKeepsThreeTurnsPerSpeakerInOrder() {
+        var queue = LivePhraseQueue()
+        XCTAssertFalse(queue.enqueue([1], system: true))
+        XCTAssertFalse(queue.enqueue([2], system: false))
+        XCTAssertFalse(queue.enqueue([3], system: true))
+        XCTAssertFalse(queue.enqueue([4], system: true))
+        XCTAssertTrue(queue.enqueue([5], system: true))
+        XCTAssertEqual((0..<4).compactMap { _ in queue.dequeue()?.1.first }, [2, 3, 4, 5])
+        XCTAssertNil(queue.dequeue())
+    }
+
+    private func testCLI(_ script: String) throws -> URL {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        addTeardownBlock { try fm.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("fake-whisper")
+        try ("#!/bin/sh\n" + script).write(to: url, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        return url
+    }
+
+    @MainActor
+    func testWriterRejectsStaleAndPausedAudioThenAcceptsStereoAfterResume() async throws {
+        let cli = try testCLI("cat >/dev/null\necho recognized")
+        let live = LiveTranscriber.shared
+        let writer = try AudioFileWriter(url: cli.deletingLastPathComponent().appendingPathComponent("test.aac"),
+                                         sampleRate: 48_000, channels: 2, label: "system", startedAt: Date())
+        defer { live.stop(); writer.close() }
+        func speech() throws -> AVAudioPCMBuffer {
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: writer.format, frameCapacity: 52_800))
+            buffer.frameLength = 52_800
+            buffer.zero()
+            // Right channel only: copying just channel 0 would lose the phrase.
+            let samples = tone(24_000)
+            samples.withUnsafeBufferPointer {
+                buffer.floatChannelData![1].update(from: $0.baseAddress!, count: $0.count)
+            }
+            return buffer
+        }
+        let stale = hostNow() - 1
+        let done = expectation(description: "Only the resumed system turn reaches Whisper")
+        var count = 0
+        live.start(cli: cli.path, model: cli.path, language: "ru", onText: { system, _ in
+            XCTAssertTrue(system)
+            count += 1
+            done.fulfill()
+        }, onStatus: { _ in })
+        live.capture(try speech(), isSystem: false, arrivalHostTime: stale)
+        writer.setPaused(true, at: hostNow())
+        let muted = try speech()
+        writer.write(muted)
+        XCTAssertGreaterThan(writer.writtenFrames, 0)
+        XCTAssertTrue(UnsafeBufferPointer(start: muted.floatChannelData![1], count: 52_800).allSatisfy { $0 == 0 })
+        writer.setPaused(false, at: hostNow())
+        // No trusted capture stamp until the grace interval expires.
+        try await Task.sleep(nanoseconds: 550_000_000)
+        XCTAssertEqual(count, 0)
+        writer.write(try speech(), arrivedAt: Date().addingTimeInterval(-3600))
+        await fulfillment(of: [done], timeout: 3)
+        XCTAssertEqual(count, 1)
+    }
+
+    @MainActor
+    func testStopTerminatesRunningProcessWithoutLateCallbacks() async throws {
+        let cli = try testCLI("cat >/dev/null\necho $$ > \"$0.pid\"\nexec /bin/sleep 10")
+        let live = LiveTranscriber()
+        defer { live.stop() }
+        var events = [String]()
+        live.start(cli: cli.path, model: cli.path, language: "ru",
+                   onText: { _, text in events.append(text) }, onStatus: { events.append($0) })
+        events.removeAll() // initial listening status
+        live.feedPCM(tone(12_800) + Array(repeating: 0, count: 10_000), isSystem: true)
+        let marker = cli.appendingPathExtension("pid")
+        var child: Int32?
+        for _ in 0..<150 {
+            if let text = try? String(contentsOf: marker, encoding: .utf8),
+               let id = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                child = id
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let pid = try XCTUnwrap(child)
+        XCTAssertEqual(kill(pid, 0), 0)
+        live.stop()
+        for _ in 0..<100 {
+            if kill(pid, 0) != 0 { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotEqual(kill(pid, 0), 0)
+        await Task.yield()
+        XCTAssertTrue(events.isEmpty)
     }
 }
