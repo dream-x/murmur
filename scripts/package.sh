@@ -4,14 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VERSION="${1:-$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)}"
-BUNDLE_ID="com.dreamx.murmur.live"
-APP="dist/Murmur Live.app"
+BUNDLE_ID="com.dreamx.murmur"
+APP="dist/Murmur.app"
 
 ARCHS=(--arch arm64 --arch x86_64)
 swift build -c release "${ARCHS[@]}"
 BIN="$(swift build -c release "${ARCHS[@]}" --show-bin-path)/murmur"
 
-mkdir -p "$APP/Contents/MacOS"
+rm -rf dist && mkdir -p "$APP/Contents/MacOS"
 cp "$BIN" "$APP/Contents/MacOS/murmur"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 mkdir -p "$APP/Contents/Resources"

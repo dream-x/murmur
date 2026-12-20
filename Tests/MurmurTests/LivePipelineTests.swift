@@ -44,5 +44,15 @@ final class LivePipelineTests: XCTestCase {
         print("Synthetic reply:",panel.answer,"model:",panel.elapsed,"after speech file:",Date().timeIntervalSince(ended))
         XCTAssertTrue(panel.answer.lowercased().contains("пятниц"))
         XCTAssertFalse(panel.answer.contains("?"))
+        panel.demo = true
+        panel.example(1)
+        for _ in 0..<220 {
+            if !panel.busy { break }
+            try await Task.sleep(nanoseconds:100_000_000)
+        }
+        XCTAssertTrue(panel.answer.lowercased().contains("пятниц"), panel.elapsed)
+        panel.example(3)
+        XCTAssertFalse(panel.busy)
+        XCTAssertTrue(panel.answer.isEmpty)
     }
 }

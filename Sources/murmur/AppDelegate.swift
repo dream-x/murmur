@@ -65,7 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // The prototype runs alongside the installed recorder.
+        #if !LIVE_PREVIEW
+        enableLaunchAtLoginOnFirstRun()
+        #endif
         if CommandLine.arguments.contains("--live-demo") { LivePanel.shared.show(recorder) }
         if let handoff = RestartHandoff.take(from: .standard, now: hostNow()) {
             let fresh = handoff.isFresh(now: hostNow())
@@ -150,12 +152,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// ⌃⌥P is taken from other apps only while a recording is running (called every second).
     private func updatePauseHotKey() {
+        #if LIVE_PREVIEW
+        settings.pauseKeyFailed = true
+        #else
         let wanted = recorder.isRecording && !settings.capturingHotKey && !settings.pauseKeyTaken
         guard wanted != pauseKeyActive else { return }
         pauseKeyActive = wanted
         // Not retried every second (that would spam the log); the menu stops advertising ⌃⌥P instead.
         let ok = pauseHotKey?.register(wanted ? .pauseCombo : nil) ?? false
         if wanted { settings.pauseKeyFailed = !ok }
+        #endif
     }
 
     private func enableLaunchAtLoginOnFirstRun() {

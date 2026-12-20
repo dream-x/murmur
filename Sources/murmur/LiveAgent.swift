@@ -13,6 +13,9 @@ final class LiveAgent {
     private var process: Process?
     private var input: FileHandle?
     private var thread: String?
+    private var blockedServers = Set<String>()
+    private var configured = false
+    private(set) var diagnostic = "Codex недоступен"
     private var model = ""
     private var pending = ""
     private var result = ""
@@ -20,7 +23,18 @@ final class LiveAgent {
     private var timeout: Task<Void,Never>?
     private var callback: ((String?) -> Void)?
 
+    func newContext() {
+        guard callback == nil, configured else { stop(); return }
+        guard let previous = thread else { return }
+        thread = nil
+        result = ""
+        pending = ""
+        request += 1
+        send("thread/unsubscribe", ["threadId":previous], request)
+    }
+
     func stop() {
+        configured = false
         timeout?.cancel()
         callback = nil
         thread = nil
@@ -32,35 +46,44 @@ final class LiveAgent {
         process = nil
     }
 
-    private func fail() {
+    private func fail(_ reason: String = "Codex недоступен") {
+        diagnostic = reason
         let deliver = callback
         stop()
         deliver?(nil)
     }
 
     func ask(_ prompt: String, model: String, completion: @escaping (String?) -> Void) {
-        if callback != nil || self.model != model { stop() }
+        if callback != nil { stop() } else if self.model != model { newContext() }
         self.model = model
         pending = prompt
         callback = completion
         result = ""
         timeout = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch { return }
-            self?.fail()
+            self?.fail("Codex · тайм-аут")
         }
         if thread != nil { turn(); return }
-        guard let path = Summarizer.findBinary(.codex) else { fail(); return }
+        if configured { startThread(); return }
+        launch()
+    }
+
+    private func launch() {
+        guard let path = Summarizer.findBinary(.codex) else { fail("Codex CLI не найден"); return }
         let proc = Process(), stdin = Pipe(), stdout = Pipe()
         proc.executableURL = URL(fileURLWithPath: path)
         let disabled = ["shell_tool", "unified_exec", "multi_agent", "apps", "hooks",
-                        "computer_use", "plugins", "memories"]
-        proc.arguments = ["app-server", "-c", "web_search=\"disabled\"", "-c", "mcp_servers={}"]
+                        "computer_use", "plugins", "memories", "view_image", "image_generation"]
+        proc.arguments = ["app-server", "-c", "web_search=\"disabled\""]
             + disabled.flatMap { ["-c", "features.\($0)=false"] }
+        for name in blockedServers.sorted() {
+            proc.arguments?.append(contentsOf: ["-c", "mcp_servers.\(name).enabled=false"])
+        }
         proc.currentDirectoryURL = FileManager.default.temporaryDirectory
         proc.standardInput = stdin
         proc.standardOutput = stdout
         proc.standardError = FileHandle.nullDevice
-        do { try proc.run() } catch { fail(); return }
+        do { try proc.run() } catch { fail("Ошибка запуска Codex"); return }
         _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         process = proc
         input = stdin.fileHandleForWriting
@@ -81,6 +104,10 @@ final class LiveAgent {
     private func send(_ method: String, _ params: [String:Any], _ id: Int? = nil) {
         var msg: [String:Any] = ["method": method, "params": params]
         if let id { msg["id"] = id }
+        write(msg)
+    }
+
+    private func write(_ msg: [String:Any]) {
         do {
             var bytes = try JSONSerialization.data(withJSONObject: msg)
             bytes.append(10)
@@ -96,14 +123,45 @@ final class LiveAgent {
         pending = ""
     }
 
+    private func startThread() {
+        send("thread/start", ["model":model, "ephemeral":true, "sandbox":"read-only",
+            "approvalPolicy":"never", "baseInstructions":Self.instruction], 2)
+    }
+
+    // Codex merges configuration tables. An empty table alone does not disable user MCPs.
+    private func checkConfig(_ msg: [String:Any]) {
+        guard let result = msg["result"] as? [String:Any],
+              let config = result["config"] as? [String:Any] else { fail("Нет настроек Codex"); return }
+        let servers = config["mcp_servers"] as? [String:Any] ?? [:]
+        let active = servers.compactMap { name, entry -> String? in
+            (entry as? [String:Any])?["enabled"] as? Bool == false ? nil : name
+        }
+        if active.isEmpty { configured = true; startThread(); return }
+        guard active.allSatisfy({ !blockedServers.contains($0) &&
+            $0.range(of:"^[a-zA-Z0-9_-]+$",options:.regularExpression) != nil }) else {
+            fail("Не удалось отключить MCP"); return
+        }
+        blockedServers.formUnion(active)
+        try? input?.close()
+        if let process, process.isRunning { process.terminate() }
+        process = nil
+        launch()
+    }
+
     private func receive(_ msg: [String:Any]) {
-        if msg["error"] != nil { fail(); return }
+        if let id = msg["id"], msg["method"] != nil {
+            write(["id":id, "error":["code":-32601, "message":"Live does not accept client requests"]])
+            return
+        }
+        if let error = msg["error"] as? [String:Any] {
+            fail("Codex · ошибка \(error["code"] as? Int ?? -1)"); return
+        }
         if let id = msg["id"] as? Int {
-            guard msg["method"] == nil else { fail(); return }
             if id == 1 {
                 send("initialized", [:])
-                send("thread/start", ["model":model, "ephemeral":true, "sandbox":"read-only",
-                    "approvalPolicy":"never", "baseInstructions":Self.instruction], 2)
+                send("config/read", [:], 0)
+            } else if id == 0 {
+                checkConfig(msg)
             } else if id == 2 {
                 let info = msg["result"] as? [String:Any]
                 thread = (info?["thread"] as? [String:Any])?["id"] as? String

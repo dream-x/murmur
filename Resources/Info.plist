@@ -7,14 +7,14 @@
 	<key>CFBundleExecutable</key>
 	<string>murmur</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.dreamx.murmur.live</string>
+	<string>com.dreamx.murmur</string>
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>en</string>
 		<string>ru</string>
 	</array>
 	<key>CFBundleName</key>
-	<string>Murmur Live</string>
+	<string>Murmur</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

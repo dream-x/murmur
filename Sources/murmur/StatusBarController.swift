@@ -71,7 +71,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             button.title = " \(Int(transcriber.progress * 100))%"
             button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         } else {
+            #if LIVE_PREVIEW
             let symbol = "waveform.circle"
+            #else
+            let symbol = settings.autoRecord ? "mic" : "mic.slash"
+            #endif
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Murmur")
             button.image?.isTemplate = true
             button.title = ""

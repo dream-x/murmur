@@ -84,10 +84,10 @@ final class LivePanel: NSObject, ObservableObject, NSWindowDelegate {
         reset()
         meeting = nil
     }
-    func reset() {
+    func reset(reuseProcess: Bool = false) {
         generation = UUID()
         LiveTranscriber.shared.stop()
-        agent.stop()
+        if reuseProcess { agent.newContext() } else { agent.stop() }
         lines = []; question = ""; answer = ""; busy = false; elapsed = ""; status = ""
         pending = false
     }
@@ -110,7 +110,7 @@ final class LivePanel: NSObject, ObservableObject, NSWindowDelegate {
     }
     func example(_ index: Int) {
         guard demo, !paused else { return }
-        reset()
+        reset(reuseProcess: true)
         scenario = index
         status = "Тестовые реплики · микрофон выключен"
         hear(false,"Демо в четверг в три часа дня. Ссылку отправим после проверки звука.")
@@ -134,7 +134,7 @@ final class LivePanel: NSObject, ObservableObject, NSWindowDelegate {
         if automatic && LiveReply.question(text) { ask() }
     }
     func changeModel(_ name: String) {
-        agent.stop()
+        agent.newContext()
         busy = false; pending = false
         model = name
         UserDefaults.standard.set(name,forKey:"liveModel")
@@ -153,7 +153,7 @@ final class LivePanel: NSObject, ObservableObject, NSWindowDelegate {
             self.busy = false
             if self.pending { self.pending = false; self.ask(); return }
             guard original == self.question else { return }
-            guard let response else { self.elapsed = "Codex недоступен · повторите"; return }
+            guard let response else { self.elapsed = self.agent.diagnostic; return }
             self.answer = LiveReply.clean(response)
             self.elapsed = self.answer.isEmpty ? "Без подсказки" : String(format:"%.2f с",Date().timeIntervalSince(start))
         }
