@@ -312,6 +312,28 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var notes: some View {
+            Section(tr("Все встречи", "All meetings")) {
+                HStack {
+                    Text(settings.outputPath)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(settings.outputDir.path)
+                    Spacer()
+                    Button {
+                        do {
+                            let folder = settings.outputDir
+                            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                            if !NSWorkspace.shared.open(folder) {
+                                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
+                            }
+                        } catch {
+                            NSAlert(error: error).runModal()
+                        }
+                    } label: {
+                        Label(tr("Открыть папку встреч", "Open meetings folder"), systemImage: "folder")
+                    }.fixedSize()
+                }
+            }
             Section(tr("Итоги встречи (LLM)", "Meeting notes (LLM)")) {
                 Toggle(tr("Делать саммари и список задач после расшифровки", "Write a summary and task list after transcription"), isOn: $settings.autoSummarize)
                 Picker(tr("Агент", "Agent"), selection: $settings.summaryProvider) {
