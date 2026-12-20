@@ -71,7 +71,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             button.title = " \(Int(transcriber.progress * 100))%"
             button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         } else {
-            let symbol = settings.autoRecord ? "mic" : "mic.slash"
+            let symbol = "waveform.circle"
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Murmur")
             button.image?.isTemplate = true
             button.title = ""
@@ -117,6 +117,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         toggle.representedObject = recorder.session
         if let hk = settings.hotKey { toggle.title += "    \(hk.display)" }
         menu.addItem(toggle)
+        menu.addItem(item(recorder.isRecording ? "Murmur Live · Подсказки…" : "Murmur Live · Демонстрация…",
+                          symbol: "waveform.badge.sparkles", action: #selector(showLive)))
 
         if recorder.isRecording {
             let pause = item(recorder.isPaused ? tr("Продолжить запись", "Resume recording") : tr("Пауза (не записывать)", "Pause (don't record)"),
@@ -202,6 +204,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     // MARK: Actions
+
+    @objc private func showLive() { LivePanel.shared.show(recorder) }
 
     /// Recording may have started or stopped by itself while the menu was open: a stale item does nothing.
     @objc private func toggleRecording(_ sender: NSMenuItem) {

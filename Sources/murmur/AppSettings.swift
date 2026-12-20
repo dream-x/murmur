@@ -103,8 +103,8 @@ final class AppSettings: ObservableObject {
 
     private init() {
         defaults.register(defaults: [
-            "outputPath": "~/Recordings/Meetings",
-            "autoRecord": true,
+            "outputPath": "~/Recordings/MurmurLive",
+            "autoRecord": false,
             "startDelay": 3.0,
             "stopDelay": 15.0,
             "minDuration": 30.0,
@@ -122,7 +122,7 @@ final class AppSettings: ObservableObject {
                 .first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/opt/homebrew/bin/whisper-cli",
             "whisperModel": "~/Library/Application Support/Murmur/models/ggml-large-v3-turbo-q5_0.bin",
             "language": "auto",
-            "autoSummarize": true,
+            "autoSummarize": false,
             "summaryProvider": SummaryProvider.copilot.rawValue,
             "summaryModel": "claude-sonnet-5.5",
         ])
@@ -150,7 +150,7 @@ final class AppSettings: ObservableObject {
         if let data = defaults.data(forKey: "hotKey") {
             hotKey = data.isEmpty ? nil : try? JSONDecoder().decode(HotKeyCombo.self, from: data)
         } else {
-            hotKey = .defaultCombo
+            hotKey = nil
         }
     }
 

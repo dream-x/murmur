@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.settingsWindow.show()
         }
         recorder.onChange = { [weak self] in
+            if let self { LivePanel.shared.sync(self.recorder) }
             self?.statusBar?.refresh()
             self?.updatePauseHotKey()
         }
@@ -64,7 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        enableLaunchAtLoginOnFirstRun()
+        // The prototype runs alongside the installed recorder.
+        if CommandLine.arguments.contains("--live-demo") { LivePanel.shared.show(recorder) }
         if let handoff = RestartHandoff.take(from: .standard, now: hostNow()) {
             let fresh = handoff.isFresh(now: hostNow())
             var notes = ["\(handoff.transcribe.count) recording(s) to transcribe"]
@@ -89,6 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        LivePanel.shared.reset()
         terminating = true
         if recorder.isRecording { log("recording stopped: app is terminating") }
         recorder.stop()

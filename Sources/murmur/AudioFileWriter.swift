@@ -70,9 +70,11 @@ final class AudioFileWriter: @unchecked Sendable {
                 if buffer.format == format {
                     try file.write(from: buffer)
                     framesWritten += AVAudioFramePosition(buffer.frameLength)
+                    LiveTranscriber.shared.capture(buffer, isSystem: label == "system", arrivedAt: arrivedAt)
                 } else if let converted = convert(buffer) {
                     try file.write(from: converted)
                     framesWritten += AVAudioFramePosition(converted.frameLength)
+                    LiveTranscriber.shared.capture(converted, isSystem: label == "system", arrivedAt: arrivedAt)
                 }
             } catch {
                 log("write error: \(error)")
