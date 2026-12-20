@@ -1,40 +1,44 @@
-# Murmur Live 0.3.0 · macOS prototype
+# Murmur 0.3.1 · Подсказки на встрече
 
-Build on Apple Silicon with `scripts/live-preview.sh`. Start the demo with
-`open "dist/Murmur Live.app" --args --live-demo`. The app uses a separate bundle
-identifier, stores new recordings in ~/Recordings/MurmurLive and starts with
-auto-recording, auto-summary and the global record shortcut disabled. Avoid
-running two recorders on the same live meeting.
+**Кратко.** Открой Murmur в строке меню → «Настройки» → «Обзор» → «Начать встречу с подсказками…». Подтверди запись. Если звонок уже записывается, выбери «Включить подсказки…». Murmur подключится к текущей записи.
 
-The waveform menu opens a synthetic conversation when idle. The demo sends
-sample text to the selected Codex model, without recording. During a recording
-choose **Murmur Live · Подсказки…** and confirm text processing. Closing the
-panel stops live suggestions but leaves recording active. Pause stops both.
-The panel may be visible during screen sharing.
+## До звонка
 
-## Requirements
+В «Подсказках» выбери модель. По умолчанию используется GPT-6.2 Sol. Также доступны Astra 6.3, Luna и Terra 6.1, если их поддерживает твой аккаунт. Проверь, что Whisper и Codex CLI найдены. Галочка у Codex подтверждает наличие программы. Для запросов нужна авторизация в Codex.
 
-- macOS 14.2+, microphone and system-audio permissions for real meetings.
-- Local whisper-cli and a multilingual model, configured in Settings.
-  The live branch always uses the Whisper paths, even when the final
-  transcript uses Handy. It reads mono or stereo PCM after the pause gate.
-- Codex CLI signed in with access to the selected model. Sol is the default.
-  Each answer uses a temporary app-server thread shared across questions in
-  the same listening interval. The last ten segments and current question
-  are sent as text. Audio stays local to the live pipeline. Disable Live for
-  conversations that must remain entirely local.
+В «Расшифровке» укажи whisper-cli, локальную модель и язык. Для звонков на русском лучше явно выбрать русский, поскольку короткие реплики сложнее распознавать автоматически. Выбор Handy влияет только на итоговый текст. Разреши Murmur доступ к микрофону и системному звуку, когда macOS запросит его. Предупреди участников о записи.
 
-## Checks
+## Во время звонка
 
-Run `swift test` for standard tests. The Whisper integration test uses
-macOS voice Milena and skips if prerequisites are missing. Run
-`MURMUR_TEST_CODEX=1 swift test --filter LivePipelineTests` for a synthetic
-two-track replay using a real Codex account. No meeting files are read.
+1. **Обычная запись** сохраняет звук. Live подключается отдельно для каждой встречи. Если нужна только запись, не включай подсказки.
+2. **Live** показывает распознанные фразы с пометками «Я» и «Они». Системный звук объединяет всех собеседников и может включать звук других приложений. Наушники помогают уменьшить эхо.
+3. **Автоподсказки** ищут вопрос в системном звуке. Если отключить переключатель, текст для Live передаётся по кнопке «Подсказать». Говорить в свой микрофон для проверки срабатывания на собеседника бесполезно.
+4. **Ответ** появляется в отдельной панели. Одна короткая реплика без встречных вопросов. Ничего не отправляется в чат и не озвучивается. При демонстрации экрана панель может быть видна другим.
+5. **Пауза** приостанавливает запись и подсказки, очищает временный контекст. После продолжения разговор для Live начинается заново. Крестик закрывает только подсказки. Красный квадрат завершает саму запись.
 
-## Limits
+### Пример
 
-The live transcript is a rolling view of 16 utterances. Each recognized phrase
-starts a local Whisper process after 450 ms of silence or 5.4 s of continuous
-speech. Overload drops older pending phrases in the preview only. All remote
-speakers share a single track. Use headphones to prevent microphone echo.
-The existing final transcription still runs separately after recording.
+| Кто | Что прозвучало |
+|---|---|
+| Я | Следующая встреча в пятницу в три часа дня. |
+| Собеседник | Когда у нас следующая встреча? |
+| Панель Murmur | Следующая встреча в пятницу в 15:00. |
+
+Если в разговоре не называли сумму, ожидаемый ответ на вопрос о бюджете — «Сумма в разговоре не прозвучала». Факты и даты стоит сверять с лентой.
+
+## После звонка и данные
+
+Звук сохраняется локально в папке из раздела «Запись». Для Live Whisper распознаёт реплики на Mac. Панель хранит последние 16 фраз. На каждый запрос в Codex передаются вопрос и до 10 последних реплик. В рамках временной сессии модели доступны и предыдущие запросы. Смена модели создаёт новый контекст, последние реплики снова подаются при запросе.
+
+Полная расшифровка после остановки выполняется отдельно, если включена. Открыть результат можно через «Обзор» → «Записи». В папке встречи находятся mic.aac, system.aac и meta.json, после обработки — transcript.md и transcript.json. Настройка «Итоги встречи» управляет отдельной отправкой полного текста выбранному агенту для создания summary.md. При необходимости локальной обработки выключи итоги и не включай Live.
+
+## Что означают остальные разделы
+
+- «Автозапись» — задержки, исключения и минимальная длительность автоматических записей.
+- «Запись» — папка, сочетание клавиш, индикатор, таймер и звуки.
+- «Навыки агентов» — установка инструкций для обработки папки встречи.
+- «Основные» — язык интерфейса и вход в систему.
+
+## Ограничения версии
+
+Реплики распознаются после паузы около 450 мс или фрагментами до 5,4 с. Распознавание не пословное. При перегрузке возможны пропуски в живой ленте. В сквозном тесте на двух синтетических дорожках до ответа прошло около четырёх секунд. Реальный звонок с несколькими собеседниками ещё не проверен.

@@ -121,8 +121,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         toggle.representedObject = recorder.session
         if let hk = settings.hotKey { toggle.title += "    \(hk.display)" }
         menu.addItem(toggle)
-        menu.addItem(item(recorder.isRecording ? "Murmur Live · Подсказки…" : "Murmur Live · Демонстрация…",
-                          symbol: "waveform.badge.sparkles", action: #selector(showLive)))
+        let live = item(LivePanel.shared.actionTitle(recording: recorder.isRecording),
+                        symbol: "waveform.badge.sparkles", action: #selector(showLive(_:)))
+        live.representedObject = recorder.session
+        menu.addItem(live)
 
         if recorder.isRecording {
             let pause = item(recorder.isPaused ? tr("Продолжить запись", "Resume recording") : tr("Пауза (не записывать)", "Pause (don't record)"),
@@ -209,7 +211,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     // MARK: Actions
 
-    @objc private func showLive() { LivePanel.shared.show(recorder) }
+    @objc private func showLive(_ sender: NSMenuItem) {
+        guard sender.representedObject as? RecordingSession === recorder.session else { return }
+        LivePanel.shared.show(recorder)
+    }
 
     /// Recording may have started or stopped by itself while the menu was open: a stale item does nothing.
     @objc private func toggleRecording(_ sender: NSMenuItem) {

@@ -98,7 +98,7 @@ final class LiveAgent {
             } catch {}
             if self?.process === proc { self?.fail() }
         }
-        send("initialize", ["clientInfo":["name":"murmur_live","version":"0.3.0"]], 1)
+        send("initialize", ["clientInfo":["name":"murmur_live","version":"0.3.1"]], 1)
     }
 
     private func send(_ method: String, _ params: [String:Any], _ id: Int? = nil) {

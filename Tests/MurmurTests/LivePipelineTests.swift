@@ -9,8 +9,11 @@ final class LivePipelineTests: XCTestCase {
             throw XCTSkip("Set MURMUR_TEST_CODEX=1 to run local speech → Codex")
         }
         let audio = LiveTranscriber()
-        let panel = LivePanel()
-        panel.demo = false
+        let name = "MurmurTests." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        let panel = LivePanel(preferences: preferences)
+        panel.automatic = true
         panel.model = "gpt-6.2-sol"
         defer { audio.stop(); panel.reset() }
         func synth(_ text: String) throws -> [Float] {
@@ -44,14 +47,15 @@ final class LivePipelineTests: XCTestCase {
         print("Synthetic reply:",panel.answer,"model:",panel.elapsed,"after speech file:",Date().timeIntervalSince(ended))
         XCTAssertTrue(panel.answer.lowercased().contains("пятниц"))
         XCTAssertFalse(panel.answer.contains("?"))
-        panel.demo = true
-        panel.example(1)
+        panel.reset(reuseProcess: true)
+        panel.hear(false, "Перенесли встречу на пятницу.")
+        panel.hear(true, "Когда в итоге встреча?")
         for _ in 0..<220 {
             if !panel.busy { break }
             try await Task.sleep(nanoseconds:100_000_000)
         }
         XCTAssertTrue(panel.answer.lowercased().contains("пятниц"), panel.elapsed)
-        panel.example(3)
+        panel.hear(true, "Спасибо, с этим понятно.")
         XCTAssertFalse(panel.busy)
         XCTAssertTrue(panel.answer.isEmpty)
     }

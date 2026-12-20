@@ -8,7 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = AppSettings.shared
     private lazy var recorder = RecorderController(settings: settings)
     private lazy var transcriber = TranscriptionQueue(settings: settings)
-    private lazy var settingsWindow = SettingsWindowController(settings: settings)
+    private lazy var settingsWindow = SettingsWindowController(settings: settings, recorder: recorder)
     private var statusBar: StatusBarController?
     private var hotKey: GlobalHotKey?
     private var pauseHotKey: GlobalHotKey?
@@ -68,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if !LIVE_PREVIEW
         enableLaunchAtLoginOnFirstRun()
         #endif
-        if CommandLine.arguments.contains("--live-demo") { LivePanel.shared.show(recorder) }
+        if CommandLine.arguments.contains("--settings") { settingsWindow.show() }
         if let handoff = RestartHandoff.take(from: .standard, now: hostNow()) {
             let fresh = handoff.isFresh(now: hostNow())
             var notes = ["\(handoff.transcribe.count) recording(s) to transcribe"]
@@ -90,6 +90,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         recorder.startMonitoring()
         log("Murmur started; recordings -> \(settings.outputDir.path)")
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        settingsWindow.show()
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {

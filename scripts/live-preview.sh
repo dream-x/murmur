@@ -11,4 +11,4 @@ plutil -replace CFBundleName -string "Murmur Live" "$app/Contents/Info.plist"
 cp -R Resources/{en,ru}.lproj "$app/Contents/Resources/"
 cp -R skills/murmur-meeting-notes "$app/Contents/Resources/skills/"
 codesign --force --sign - --identifier com.dreamx.murmur.live "$app"
-ditto -c -k --keepParent "$app" dist/Murmur-Live-0.3.0-arm64.zip
+ditto -c -k --keepParent "$app" dist/Murmur-Live-0.3.1-arm64.zip

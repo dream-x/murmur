@@ -13,6 +13,21 @@ enum LiveReply {
     }
 }
 
+enum LiveTransition: Equatable {
+    case idle, detach, pause, resume
+
+    static func next(active: Bool, sameSession: Bool, paused: Bool, nowPaused: Bool) -> Self {
+        guard active else { return .idle }
+        guard sameSession else { return .detach }
+        guard paused != nowPaused else { return .idle }
+        return nowPaused ? .pause : .resume
+    }
+
+    static func mayStart(confirmed: Bool, sameSession: Bool) -> Bool {
+        confirmed && sameSession
+    }
+}
+
 @MainActor
 final class LivePanel: NSObject, ObservableObject, NSWindowDelegate {
     static let shared = LivePanel()
@@ -23,30 +38,93 @@ final class LivePanel: NSObject, ObservableObject, NSWindowDelegate {
     private var generation = UUID()
     private var pending = false
     @Published var model = UserDefaults.standard.string(forKey:"liveModel") ?? LiveAgent.models[0]
-    @Published var demo = true
+    @Published private(set) var active = false
     @Published var paused = false
-    @Published var automatic = true
+    private let preferences: UserDefaults
+    init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+        automatic = preferences.object(forKey: "liveAutomatic") as? Bool ?? true
+        super.init()
+    }
+
+    @Published var automatic: Bool {
+        didSet {
+            preferences.set(automatic, forKey: "liveAutomatic")
+            if !automatic && busy { agent.stop(); busy = false; pending = false }
+        }
+    }
     @Published var status = ""
     @Published var lines = [String]()
     @Published var question = ""
     @Published var answer = ""
     @Published var busy = false
     @Published var elapsed = ""
-    @Published var scenario = 0
+    static func title(_ id: String) -> String {
+        switch id {
+        case "gpt-6.2-sol": return "GPT-6.2 Sol"
+        case "gpt-6.3-astra": return "GPT-6.3 Astra"
+        case "gpt-6-luna": return "GPT-6 Luna"
+        case "gpt-6.1-terra": return "GPT-6.1 Terra"
+        default: return id
+        }
+    }
+
+    var missing: [String] {
+        let config = AppSettings.shared
+        var items: [String] = []
+        if !FileManager.default.isExecutableFile(atPath: (config.whisperPath as NSString).expandingTildeInPath) {
+            items.append("whisper-cli")
+        }
+        if !FileManager.default.isReadableFile(atPath: (config.whisperModel as NSString).expandingTildeInPath) {
+            items.append(tr("модель Whisper", "Whisper model"))
+        }
+        if Summarizer.findBinary(.codex) == nil { items.append("Codex CLI") }
+        return items
+    }
+
+    func actionTitle(recording: Bool) -> String {
+        if active { return tr("Показать подсказки", "Show suggestions") }
+        return recording ? tr("Включить подсказки…", "Enable suggestions…")
+                         : tr("Начать встречу с подсказками…", "Start meeting with suggestions…")
+    }
 
     func show(_ recorder: RecorderController) {
-        if meeting != nil || panel?.isVisible == true, recorder.session === meeting { panel?.orderFrontRegardless(); return }
-        if let requested = recorder.session {
-            let alert = NSAlert()
-            alert.messageText = "Включить Murmur Live на этой встрече?"
-            alert.informativeText = "Звук обрабатывает локальный Whisper. Вопрос и недавние реплики передаются в Codex. Панель может быть видна при показе экрана. Закрой её, чтобы отключить подсказки."
-            alert.addButton(withTitle:"Включить"); alert.addButton(withTitle:"Отмена")
-            guard alert.runModal() == .alertFirstButtonReturn, recorder.session === requested else { return }
+        if active, meeting === recorder.session { panel?.orderFrontRegardless(); return }
+        let requested = recorder.session
+        let alert = NSAlert()
+        if !missing.isEmpty {
+            alert.messageText = tr("Проверьте настройки Live", "Check Live settings")
+            alert.informativeText = tr("Не найдено", "Missing") + " — " + missing.joined(separator: ", ")
+            alert.runModal()
+            return
+        }
+        alert.messageText = requested == nil
+            ? tr("Начать запись с подсказками?", "Start recording with suggestions?")
+            : tr("Включить подсказки для этой встречи?", "Enable suggestions for this meeting?")
+        alert.informativeText = tr(
+            "Предупредите участников о записи. Whisper распознаёт речь на Mac. Для ответа вопрос и до 10 последних реплик отправляются в Codex. Панель может быть видна при показе экрана. Закрытие панели отключает подсказки, запись продолжается.",
+            "Tell everyone about the recording. Whisper runs on this Mac. The question and up to 10 recent turns go to Codex for each answer. The panel may be visible during screen sharing. Closing it leaves recording on.")
+        alert.addButton(withTitle: requested == nil ? tr("Начать запись", "Start recording") : tr("Включить", "Enable"))
+        alert.addButton(withTitle: tr("Отмена", "Cancel"))
+        let confirmed = alert.runModal() == .alertFirstButtonReturn
+        guard LiveTransition.mayStart(confirmed: confirmed, sameSession: recorder.session === requested) else {
+            guard confirmed else { return }
+            let notice = NSAlert()
+            notice.messageText = tr("Состояние записи изменилось. Откройте Live ещё раз.", "Recording changed. Open Live again.")
+            notice.runModal()
+            return
+        }
+        if requested == nil { recorder.toggleManual(source: .menu) }
+        guard let session = recorder.session else {
+            let failure = NSAlert()
+            failure.messageText = tr("Не удалось начать запись. Проверьте папку записей.", "Recording failed. Check the recording folder.")
+            failure.runModal()
+            return
         }
         reset()
         self.recorder = recorder
-        meeting = recorder.session
-        demo = meeting == nil
+        meeting = session
+        active = true
         paused = recorder.isPaused
         if panel == nil {
             let window = NSPanel(contentRect: NSRect(x:0,y:0,width:420,height:470),
@@ -68,22 +146,36 @@ final class LivePanel: NSObject, ObservableObject, NSWindowDelegate {
             panel = window
         }
         panel?.orderFrontRegardless()
-        if demo { example(0) } else if !paused { listen() }
-    }
-
-    func sync(_ recorder: RecorderController) {
-        guard meeting != nil || panel?.isVisible == true else { return }
-        if recorder.session !== meeting { panel?.close(); return }
-        guard !demo, paused != recorder.isPaused else { return }
-        paused = recorder.isPaused
-        reset()
         if !paused { listen() }
     }
 
-    func windowWillClose(_ notification: Notification) {
-        reset()
-        meeting = nil
+    func sync(_ recorder: RecorderController) {
+        let next = LiveTransition.next(active: active, sameSession: recorder.session === meeting,
+                                       paused: paused, nowPaused: recorder.isPaused)
+        switch next {
+        case .idle: return
+        case .detach:
+            detach()
+            panel?.close()
+        case .pause, .resume:
+            paused = recorder.isPaused
+            reset()
+            if next == .resume { listen() }
+        }
     }
+
+    private func detach() {
+        guard active else { return }
+        active = false
+        meeting = nil
+        paused = false
+        reset()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        detach()
+    }
+
     func reset(reuseProcess: Bool = false) {
         generation = UUID()
         LiveTranscriber.shared.stop()
@@ -92,11 +184,11 @@ final class LivePanel: NSObject, ObservableObject, NSWindowDelegate {
         pending = false
     }
     func togglePause() {
-        if demo {
-            paused.toggle()
-            reset()
-            if !paused { example(scenario) }
-        } else { recorder?.togglePause(source:.menu) }
+        recorder?.togglePause(source: .menu)
+    }
+    func stopMeeting() {
+        guard let recorder, let meeting, meeting === recorder.session else { return }
+        recorder.toggleManual(source: .menu)
     }
     private func listen() {
         let key = generation
@@ -108,24 +200,15 @@ final class LivePanel: NSObject, ObservableObject, NSWindowDelegate {
             self?.status = s
         })
     }
-    func example(_ index: Int) {
-        guard demo, !paused else { return }
-        reset(reuseProcess: true)
-        scenario = index
-        status = "Тестовые реплики · микрофон выключен"
-        hear(false,"Демо в четверг в три часа дня. Ссылку отправим после проверки звука.")
-        if index == 1 { hear(false,"Перенесли на пятницу, время то же.") }
-        hear(true,["Когда покажем демо?","Когда в итоге будет демо?","Какой бюджет утвердили?","Спасибо, с этим понятно."][index])
-    }
     func hear(_ remote: Bool,_ text: String) {
         guard !paused, !text.isEmpty else { return }
-        let line = (remote ? "Они   " : "Я   ") + text
+        let line = (remote ? tr("Они   ","Others   ") : tr("Я   ","Me   ")) + text
         guard lines.last != line else { return }
         lines.append(line)
         if lines.count > 16 { lines.removeFirst() }
         guard remote else {
             // A late completion must not interrupt someone already answering.
-            if busy && !demo { agent.stop(); busy = false; pending = false }
+            if busy { agent.stop(); busy = false; pending = false }
             return
         }
         question = text
@@ -134,6 +217,7 @@ final class LivePanel: NSObject, ObservableObject, NSWindowDelegate {
         if automatic && LiveReply.question(text) { ask() }
     }
     func changeModel(_ name: String) {
+        guard LiveAgent.models.contains(name), name != model else { return }
         agent.newContext()
         busy = false; pending = false
         model = name
@@ -155,7 +239,7 @@ final class LivePanel: NSObject, ObservableObject, NSWindowDelegate {
             guard original == self.question else { return }
             guard let response else { self.elapsed = self.agent.diagnostic; return }
             self.answer = LiveReply.clean(response)
-            self.elapsed = self.answer.isEmpty ? "Без подсказки" : String(format:"%.2f с",Date().timeIntervalSince(start))
+            self.elapsed = self.answer.isEmpty ? tr("Без подсказки", "No suggestion") : String(format:"%.2f с",Date().timeIntervalSince(start))
         }
     }
 }
@@ -168,40 +252,39 @@ private struct LiveView: View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
                 Image(systemName:"waveform").foregroundStyle(mint)
-                Text("Murmur Live").font(.headline)
-                Text(state.demo ? "ДЕМО" : "LIVE").font(.caption.bold()).foregroundStyle(mint)
+                Text("Murmur").font(.headline)
+                Text("LIVE").font(.caption.bold()).foregroundStyle(mint)
                 Spacer()
-                Button(state.paused ? "Продолжить" : "Пауза") { state.togglePause() }
+                Button(state.paused ? tr("Продолжить","Resume") : tr("Пауза","Pause")) { state.togglePause() }
+                Button { state.stopMeeting() } label: {
+                    Image(systemName: "stop.fill").foregroundStyle(.red)
+                }.help(tr("Остановить запись", "Stop recording"))
+                  .accessibilityLabel(tr("Остановить запись", "Stop recording"))
             }.padding(.top,18)
             HStack {
                 Menu {
-                    ForEach(LiveAgent.models,id:\.self) { m in Button(m) { state.changeModel(m) } }
-                } label: { Text(state.model) }.frame(width:165)
+                    ForEach(LiveAgent.models,id:\.self) { m in Button(LivePanel.title(m)) { state.changeModel(m) } }
+                } label: { Text(LivePanel.title(state.model)) }.frame(width:165)
                 Spacer()
-                Toggle("Автоподсказки",isOn:$state.automatic).toggleStyle(.switch).controlSize(.small).tint(mint)
+                Toggle(tr("Автоподсказки", "Auto suggestions"),isOn:$state.automatic).toggleStyle(.switch).controlSize(.small).tint(mint)
             }.disabled(state.paused)
             if state.paused {
                 Spacer()
-                Label("Пауза · подсказки отключены",systemImage:"pause.circle").foregroundStyle(mint)
+                Label(tr("Пауза · подсказки отключены", "Paused · suggestions off"),systemImage:"pause.circle").foregroundStyle(mint)
                 Spacer()
             } else {
-                if state.demo {
-                    Picker("Сценарий",selection:Binding(get:{state.scenario},set:{state.example($0)})) {
-                        Text("Демо").tag(0); Text("Перенос").tag(1); Text("Бюджет").tag(2); Text("Спасибо").tag(3)
-                    }.labelsHidden().pickerStyle(.segmented)
-                }
                 Text(state.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                Text(state.question.isEmpty ? "Жду вопрос собеседника…" : state.question)
+                Text(state.question.isEmpty ? tr("Жду вопрос собеседника…", "Waiting for a question…") : state.question)
                     .font(.system(size:18,weight:.medium)).lineLimit(3)
                 VStack(alignment:.leading,spacing:7) {
                     HStack {
-                        Text(state.busy ? "Формирую ответ…" : "Подсказка").foregroundStyle(mint)
+                        Text(state.busy ? tr("Формирую ответ…", "Preparing a reply…") : tr("Подсказка", "Suggestion")).foregroundStyle(mint)
                         Spacer()
                         Text(state.elapsed).foregroundStyle(.secondary)
                     }.font(.caption)
                     Text(state.answer.isEmpty ? "—" : state.answer).font(.system(size:20,weight:.semibold)).lineLimit(3).minimumScaleFactor(0.75)
                 }.padding(14).background(mint.opacity(0.11),in:RoundedRectangle(cornerRadius:13))
-                DisclosureGroup("Ход разговора",isExpanded:$expanded) {
+                DisclosureGroup(tr("Ход разговора", "Conversation"),isExpanded:$expanded) {
                     ScrollView {
                         Text(state.lines.reversed().joined(separator:"\n\n")).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
                     }.frame(height:130).padding(.top,8)
@@ -211,12 +294,12 @@ private struct LiveView: View {
                 }
                 Spacer(minLength:0)
                 HStack {
-                    Button("Подсказать") { state.ask() }.buttonStyle(.borderedProminent).tint(mint).foregroundStyle(.black).disabled(state.busy || state.question.isEmpty)
+                    Button(tr("Подсказать", "Suggest")) { state.ask() }.buttonStyle(.borderedProminent).tint(mint).foregroundStyle(.black).disabled(state.busy || state.question.isEmpty)
                     Spacer()
-                    Button("Скрыть ответ") { state.answer = ""; state.elapsed = "" }.disabled(state.answer.isEmpty)
+                    Button(tr("Скрыть ответ", "Hide suggestion")) { state.answer = ""; state.elapsed = "" }.disabled(state.answer.isEmpty)
                 }.controlSize(.large)
             }
-        }.padding(20).frame(width:420,height:expanded ? 610:470,alignment:.topLeading)
+        }.padding(20).frame(width:420,height:expanded ? 536:404,alignment:.topLeading)
          .background(Color(red:0.075,green:0.115,blue:0.12)).preferredColorScheme(.dark)
     }
 }
