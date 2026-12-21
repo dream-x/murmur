@@ -10,6 +10,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let settings: AppSettings
     private let openSettings: () -> Void
     private let menu = NSMenu()
+    private let processing = ProcessingIndicator()
     private var settingsObserver: AnyCancellable?
 
     init(recorder: RecorderController, transcriber: TranscriptionQueue, settings: AppSettings,
@@ -42,6 +43,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     func refresh() {
         guard let button = statusItem.button else { return }
+        if transcriber.isBusy && !recorder.isRecording {
+            let percent = ProcessingIndicator.percent(transcriber.progress)
+            let label = [transcriber.stage, percent].compactMap { $0 }.joined(separator: " · ")
+            button.title = ""
+            button.toolTip = label
+            button.setAccessibilityLabel(label)
+            processing.display(on: button, reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            return
+        }
+        processing.stop()
+        button.toolTip = nil
+        button.setAccessibilityLabel(nil)
         if recorder.isPaused {
             let config = NSImage.SymbolConfiguration(paletteColors: [.systemOrange])
             button.image = NSImage(systemSymbolName: "pause.circle.fill", accessibilityDescription: tr("Пауза", "Paused"))?
@@ -65,11 +78,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             } else {
                 button.title = ""
             }
-        } else if transcriber.isBusy {
-            button.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: tr("Расшифровка", "Transcribing"))
-            button.image?.isTemplate = true
-            button.title = " \(Int(transcriber.progress * 100))%"
-            button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         } else {
             #if LIVE_PREVIEW
             let symbol = "waveform.circle"
@@ -106,7 +114,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(header)
         if let current = transcriber.current {
             var text = "\(transcriber.stage): \(current.lastPathComponent)"
-            if transcriber.stage != TranscriptionQueue.Stage.summary { text += " · \(Int(transcriber.progress * 100))%" }
+            if let percent = ProcessingIndicator.percent(transcriber.progress) { text += " · \(percent)" }
             if transcriber.queuedCount > 0 { text += tr(" (+\(transcriber.queuedCount) в очереди)", " (+\(transcriber.queuedCount) queued)") }
             let t = NSMenuItem(title: text, action: nil, keyEquivalent: "")
             t.isEnabled = false
