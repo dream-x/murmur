@@ -19,6 +19,7 @@ final class SystemAudioRecorder {
     private var retryPending = false
     private var watchdog: DispatchSourceTimer?
     private var stall = StallDetector(timeout: 15, maxTimeout: 60)
+    private var loggedNoOwnProcess = false
 
     /// Never throws for capture errors (e.g. `get tfmt failed: !obj` while Core Audio is reconfiguring at call
     /// start): it retries with backoff, a watchdog restarts capture when buffers stop, and the writer pads
@@ -93,7 +94,14 @@ final class SystemAudioRecorder {
     }
 
     private func startCapture() throws {
-        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        // Murmur's own sounds (start/resume chimes) must not end up in the participants' track. Our process object
+        // exists only once we have used audio; until then nothing is excluded, and the next restart picks it up.
+        let own = AudioProcesses.ownProcessObject()
+        if own == nil, !loggedNoOwnProcess {
+            loggedNoOwnProcess = true
+            log("system audio: own process not known to Core Audio yet, its sounds are not excluded")
+        }
+        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: own.map { [$0] } ?? [])
         description.uuid = UUID()
         description.muteBehavior = .unmuted
         description.isPrivate = true

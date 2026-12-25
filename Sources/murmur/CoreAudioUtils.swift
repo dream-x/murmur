@@ -96,6 +96,17 @@ enum AudioProcesses {
 
     static let ownBundleID = Bundle.main.bundleIdentifier ?? "com.dreamx.murmur"
 
+    /// Core Audio's object for this process; nil until the process has used audio.
+    static func ownProcessObject() -> AudioObjectID? {
+        var addr = address(kAudioHardwarePropertyTranslatePIDToProcessObject)
+        var pid = getpid()
+        var object = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr,
+                                                UInt32(MemoryLayout<pid_t>.size), &pid, &size, &object)
+        return status == noErr && object != kAudioObjectUnknown ? object : nil
+    }
+
     static func processName(_ pid: pid_t) -> String {
         var buf = [CChar](repeating: 0, count: 4096)
         return proc_pidpath(pid, &buf, UInt32(buf.count)) > 0
@@ -113,5 +124,13 @@ enum AudioDevices {
             throw CoreAudioError.status("read output device UID", -1)
         }
         return uid
+    }
+
+    /// Name of the current default input device, for the log.
+    static func defaultInputName() -> String {
+        guard let id: AudioDeviceID = try? readValue(AudioObjectID(kAudioObjectSystemObject),
+                                                     kAudioHardwarePropertyDefaultInputDevice, default: AudioDeviceID(0)),
+              id != kAudioObjectUnknown else { return "none" }
+        return readString(id, kAudioObjectPropertyName) ?? "device \(id)"
     }
 }

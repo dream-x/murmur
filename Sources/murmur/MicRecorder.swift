@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 
 /// Records the default input device (your microphone) and follows device changes (e.g. AirPods connect).
@@ -28,6 +29,7 @@ final class MicRecorder {
     private var engine: AVAudioEngine?
     private var writer: AudioFileWriter?
     private var observer: NSObjectProtocol?
+    private var deviceListener: AudioObjectPropertyListenerBlock?
     private var retryWork: DispatchWorkItem?
     private var retryCount = 0
     private var restartPending = false
@@ -46,6 +48,7 @@ final class MicRecorder {
             self.writer = writer
             restart()
             startWatchdog()
+            listenForDefaultInput()
         }
     }
 
@@ -67,6 +70,7 @@ final class MicRecorder {
         let finished = runOnQueue(queue, timeout: timeout) { [self] in
             watchdog?.cancel()
             watchdog = nil
+            stopListeningForDefaultInput()
             retryWork?.cancel()
             retryWork = nil
             teardownEngine()
@@ -105,11 +109,39 @@ final class MicRecorder {
         watchdog = timer
     }
 
+    /// The engine doesn't always report a new default input (another mic picked while the old one stays connected):
+    /// it would go on recording the old one with buffers flowing, which the watchdog can't see. So the system's
+    /// default input is watched too; when the engine does report it as well, both collapse into one restart.
+    private func listenForDefaultInput() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard deviceListener == nil else { return }
+        var addr = address(kAudioHardwarePropertyDefaultInputDevice)
+        // Delivered on a global queue and handed over asynchronously: Core Audio must never wait for `queue`.
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self else { return }
+            self.queue.async { self.scheduleRestart(reason: "default input device changed") }
+        }
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .global(), block) == noErr {
+            deviceListener = block
+        } else {
+            log("mic: can't watch the default input device")
+        }
+    }
+
+    private func stopListeningForDefaultInput() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let block = deviceListener else { return }
+        var addr = address(kAudioHardwarePropertyDefaultInputDevice)
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .global(), block)
+        deviceListener = nil
+    }
+
     /// Bursts of notifications (Bluetooth switches send several) collapse into one restart. Changes that keep
     /// coming right after a restart are delayed more and more: some devices answer every start with one.
-    /// A notification of an engine that has already been replaced says nothing about the current one.
-    private func scheduleRestart(from source: AVAudioEngine) {
-        guard writer != nil, !restartPending, source === engine, !stopped.isSet else { return }
+    /// A notification of an engine that has already been replaced says nothing about the current one
+    /// (`source` is nil for a change seen outside the engine).
+    private func scheduleRestart(reason: String = "configuration changed", from source: AVAudioEngine? = nil) {
+        guard writer != nil, !restartPending, source == nil || source === engine, !stopped.isSet else { return }
         restartPending = true
         let calm = lastConfigRestart.map { Date().timeIntervalSince($0) > 30 } ?? true
         configDelay = calm ? 0.5 : min(configDelay * 2, 4)
@@ -118,7 +150,7 @@ final class MicRecorder {
             self.restartPending = false
             guard self.writer != nil, !self.stopped.isSet else { return }
             self.lastConfigRestart = Date()
-            log("mic configuration changed, restarting input")
+            log("mic \(reason), restarting input")
             self.stall.reset()
             self.restart()
         }
@@ -175,7 +207,7 @@ final class MicRecorder {
         engine.prepare()
         try engine.start()
         stall.restarted(frames: writer.writtenFrames, now: Date())
-        log("mic input started: \(Int(inFormat.sampleRate)) Hz, \(inFormat.channelCount) ch")
+        log("mic input started: \(AudioDevices.defaultInputName()), \(Int(inFormat.sampleRate)) Hz, \(inFormat.channelCount) ch")
     }
 }
 

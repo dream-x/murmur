@@ -220,9 +220,9 @@ final class AudioFileWriterTests: XCTestCase {
         return b
     }
 
-    private func tone(_ seconds: Double, channels: AVAudioChannelCount = 1) -> AVAudioPCMBuffer {
-        let f = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: channels)!
-        let b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(seconds * 48_000))!
+    private func tone(_ seconds: Double, channels: AVAudioChannelCount = 1, rate: Double = 48_000) -> AVAudioPCMBuffer {
+        let f = AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels)!
+        let b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(seconds * rate))!
         b.frameLength = b.frameCapacity
         for c in 0..<Int(channels) {
             for i in 0..<Int(b.frameLength) { b.floatChannelData![c][i] = 0.5 * sin(Float(i) * 0.05) }
@@ -273,6 +273,23 @@ final class AudioFileWriterTests: XCTestCase {
         w.write(buffer(1, rate: 44_100), arrivedAt: t0 + 20)  // gap and another sample rate
         XCTAssertEqual(Double(w.writtenFrames) / 48_000, 20, accuracy: 0.1)
         w.close()
+    }
+
+    /// A Bluetooth headset joining a call drops to 16 kHz and goes back to 48 kHz after it: the speech of every part
+    /// is kept and the track stays on the session's time axis.
+    func testSampleRateSwitchesMidRecordingKeepSpeechAndTimeAxis() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("murmur-\(UUID()).aac")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let t0 = Date()
+        let w = try AudioFileWriter(url: url, sampleRate: 48_000, channels: 1, label: "test", startedAt: t0)
+        for i in 0..<9 {
+            let rate: Double = (3..<6).contains(i) ? 16_000 : 48_000
+            w.write(tone(1, rate: rate), arrivedAt: t0 + Double(i + 1))
+        }
+        XCTAssertEqual(Double(w.writtenFrames) / 48_000, 9, accuracy: 0.1)
+        w.close()
+        let p = try peaks(url)
+        for s in [1, 4, 7] { XCTAssertGreaterThan(p[s], 0.3, "second \(s)") }
     }
 }
 
