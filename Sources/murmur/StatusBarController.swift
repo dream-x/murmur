@@ -40,6 +40,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         ("waveform", "Волна", "Waveform", "waveform"),
     ]
 
+    /// The icon for a stored id; an unknown id falls back to the default (the first entry).
+    static func icon(for id: String) -> (id: String, ru: String, en: String, symbol: String) {
+        icons.first { $0.id == id } ?? icons[0]
+    }
+
+    /// The color for a stored id; an unknown id falls back to the default (yellow), not to the menu bar tint.
+    static func color(for id: String) -> (id: String, ru: String, en: String, color: NSColor?) {
+        colors.first { $0.id == id } ?? colors[0]
+    }
+
     func refresh() {
         guard let button = statusItem.button else { return }
         if recorder.isPaused {
@@ -49,8 +59,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             button.image?.isTemplate = false
             button.title = ""
         } else if let session = recorder.session {
-            let symbol = Self.icons.first { $0.id == settings.recordingIcon }?.symbol ?? "mic.fill"
-            let tint = Self.colors.first { $0.id == settings.recordingColor }?.color
+            let symbol = Self.icon(for: settings.recordingIcon).symbol
+            let tint = Self.color(for: settings.recordingColor).color
             let image = NSImage(systemSymbolName: symbol, accessibilityDescription: tr("Запись", "Recording"))
             if let tint {
                 button.image = image?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [tint]))
@@ -59,7 +69,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 button.image = image
                 button.image?.isTemplate = true
             }
-            if settings.showTimer {
+            // Without a color the recording icon looks much like the idle one, so the timer is what shows a recording.
+            if settings.showTimer || tint == nil {
                 button.title = " " + formatElapsed(Date().timeIntervalSince(session.startedAt))
                 button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
             } else {
