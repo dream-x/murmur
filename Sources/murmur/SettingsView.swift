@@ -30,9 +30,10 @@ struct SettingsView: View {
                 }
                 LabeledContent(tr("Значок при записи", "Recording icon")) {
                     HStack(spacing: 8) {
-                        Image(systemName: StatusBarController.icons.first { $0.id == settings.recordingIcon }?.symbol ?? "mic.fill")
-                            .foregroundStyle(StatusBarController.colors.first { $0.id == settings.recordingColor }?.color
+                        Image(systemName: StatusBarController.icon(for: settings.recordingIcon).symbol)
+                            .foregroundStyle(StatusBarController.color(for: settings.recordingColor).color
                                 .map(Color.init(nsColor:)) ?? Color.primary)
+                            .accessibilityHidden(true)
                         Picker("", selection: $settings.recordingIcon) {
                             ForEach(StatusBarController.icons, id: \.id) { icon in
                                 Label(tr(icon.ru, icon.en), systemImage: icon.symbol).tag(icon.id)
@@ -40,19 +41,30 @@ struct SettingsView: View {
                         }
                         .labelsHidden().fixedSize()
                         ForEach(StatusBarController.colors, id: \.id) { c in
-                            let selected = settings.recordingColor == c.id
-                            Circle()
-                                .fill(c.color.map(Color.init(nsColor:)) ?? Color.primary)
-                                .frame(width: 14, height: 14)
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0), lineWidth: 2).padding(-3))
-                                .padding(3)
-                                .contentShape(Circle())
-                                .onTapGesture { settings.recordingColor = c.id }
-                                .help(tr(c.ru, c.en))
+                            let selected = StatusBarController.color(for: settings.recordingColor).id == c.id
+                            Button {
+                                settings.recordingColor = c.id
+                            } label: {
+                                Circle()
+                                    .fill(c.color.map(Color.init(nsColor:)) ?? Color.primary)
+                                    .frame(width: 14, height: 14)
+                                    .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0), lineWidth: 2).padding(-3))
+                                    .padding(3)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(tr(c.ru, c.en))
+                            .accessibilityLabel(tr(c.ru, c.en))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
                 }
                 Toggle(tr("Показывать таймер рядом со значком", "Show the timer next to the icon"), isOn: $settings.showTimer)
+                if StatusBarController.color(for: settings.recordingColor).color == nil {
+                    Text(tr("Без цвета значок записи похож на обычный, поэтому таймер показывается всегда.",
+                            "Without a color the recording icon looks like the idle one, so the timer is always shown."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Toggle(tr("Звук при начале и конце записи", "Sound when recording starts and stops"), isOn: $settings.playSounds)
             }
 
